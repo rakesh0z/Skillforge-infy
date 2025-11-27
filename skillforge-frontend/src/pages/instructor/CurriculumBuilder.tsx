@@ -269,7 +269,7 @@ const CurriculumBuilder = () => {
             disabled={createCourseMutation.isPending}
             className="w-full brand-gradient text-white font-semibold py-2 rounded-lg disabled:opacity-70"
           >
-            {createCourseMutation.isPending ? 'Creating...' : 'Save draft'}
+            {createCourseMutation.isPending ? 'Creating...' : 'Upload course'}
           </button>
         </form>
       </div>

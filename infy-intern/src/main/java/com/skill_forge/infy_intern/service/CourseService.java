@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -39,8 +40,8 @@ public class CourseService {
                          VideoRepository videoRepository,
                          CloudinaryService cloudinaryService,
                          QuizResponseRepository quizResponseRepository,
-                         @Value("${perplexity.api.key:}") String perplexityApiKey,
-                         @Value("${perplexity.api.url:https://api.perplexity.ai/v1/generate}") String perplexityApiUrl) {
+                         @Value("${perplexity.api.key}") String perplexityApiKey,
+                         @Value("${perplexity.api.url}") String perplexityApiUrl) {
         this.courseRepository = courseRepository;
         this.videoRepository = videoRepository;
         this.cloudinaryService = cloudinaryService;
@@ -413,92 +414,121 @@ public class CourseService {
     }
 
     // 🟢 Generate a quiz using external AI (Perplexity) based on a topic provided by instructor
-    public Course generateQuizFromTopic(String courseId, String sectionId, String topic, int numQuestions, Integer timeLimitSeconds) {
-        // Check if API key is configured; if not, fall back to mock generator
-        if (perplexityApiKey == null || perplexityApiKey.isEmpty() || perplexityApiKey.equals("")) {
-            System.out.println("⚠️  Perplexity API key not configured. Using mock quiz generator for testing.");
-            return generateMockQuiz(courseId, sectionId, topic, numQuestions, timeLimitSeconds);
-        }
+ public Course generateQuizFromTopic(String courseId, String sectionId, String topic, int numQuestions, Integer timeLimitSeconds) {
+    if (perplexityApiKey == null || perplexityApiKey.isEmpty()) {
+        System.out.println("⚠️  Perplexity API key not configured. Using mock quiz generator for testing.");
+        return generateMockQuiz(courseId, sectionId, topic, numQuestions, timeLimitSeconds);
+    }
 
-        Course course = courseRepository.findById(courseId)
-                .orElseThrow(() -> new RuntimeException("Course not found"));
+    Course course = courseRepository.findById(courseId)
+            .orElseThrow(() -> new RuntimeException("Course not found"));
 
-        Section section = course.getSections().stream()
-                .filter(s -> sectionId.equals(s.getId()))
-                .findFirst()
-                .orElseThrow(() -> new RuntimeException("Section not found"));
+    Section section = course.getSections().stream()
+            .filter(s -> sectionId.equals(s.getId()))
+            .findFirst()
+            .orElseThrow(() -> new RuntimeException("Section not found"));
 
-        try {
-            // Build prompt for AI
-            String prompt = String.format(
-                    "Generate %d multiple-choice questions (4 options each) about the topic: %s. " +
-                    "Return a JSON object with key 'questions' which is an array of objects {question, options, correctOptionIndex, explanation}. " +
-                    "Do not include any extra text outside JSON.",
-                    numQuestions, topic
-            );
+    try {
+        // Build prompt for AI
+            String prompt = String.format("""
+            Generate %d MCQ questions about "%s".
 
-            ObjectMapper mapper = new ObjectMapper();
-            RestTemplate rest = new RestTemplate();
+            Return ONLY THIS JSON structure:
 
-            HttpHeaders headers = new HttpHeaders();
-            headers.set("Authorization", "Bearer " + perplexityApiKey);
-            headers.setContentType(MediaType.APPLICATION_JSON);
-
-            // request body - many external APIs accept prompt, adapt as necessary
-            java.util.Map<String,Object> payload = new java.util.HashMap<>();
-            payload.put("prompt", prompt);
-            payload.put("max_questions", numQuestions);
-
-            HttpEntity<java.util.Map<String,Object>> entity = new HttpEntity<>(payload, headers);
-            ResponseEntity<String> response = rest.postForEntity(perplexityApiUrl, entity, String.class);
-
-            String body = response.getBody();
-            JsonNode root = mapper.readTree(body);
-
-            JsonNode questionsNode = root.path("questions");
-            if (!questionsNode.isArray()) {
-                // try if root is array
-                if (root.isArray()) {
-                    questionsNode = root;
-                } else {
-                    throw new RuntimeException("AI response did not include a 'questions' array. Response: " + body);
+            {
+            "questions": [
+                {
+                "question": "text",
+                "options": ["A","B","C","D"],
+                "correctOptionIndex": 0,
+                "explanation": "text"
                 }
+            ]
             }
 
-            Quiz quiz = new Quiz();
-            quiz.setId(java.util.UUID.randomUUID().toString());
-            quiz.setTitle("Quiz: " + topic);
-            quiz.setDescription("Auto-generated quiz on: " + topic);
-            quiz.setPassingScore(70);
-            quiz.setIsPublished(true);
-            quiz.setGeneratedByAI(true);
-            quiz.setTimeLimitSeconds(timeLimitSeconds);
+            REQUIREMENTS:
+            - The response MUST be valid JSON.
+            - DO NOT include reasoning, thoughts, or explanations.
+            - DO NOT include markdown.
+            - DO NOT include any extra text before or after the JSON.
+            - DO NOT use backticks or code fences.
+            """, numQuestions, topic);
 
-            java.util.List<com.skill_forge.infy_intern.model.QuizQuestion> qlist = new java.util.ArrayList<>();
-            for (JsonNode qn : questionsNode) {
-                com.skill_forge.infy_intern.model.QuizQuestion qq = new com.skill_forge.infy_intern.model.QuizQuestion();
-                qq.setQuestion(qn.path("question").asText(""));
-                java.util.List<String> opts = new java.util.ArrayList<>();
-                if (qn.has("options") && qn.get("options").isArray()) {
-                    for (JsonNode on : qn.get("options")) {
-                        opts.add(on.asText());
-                    }
-                }
-                qq.setOptions(opts);
-                qq.setCorrectOptionIndex(qn.path("correctOptionIndex").asInt(0));
-                qq.setExplanation(qn.path("explanation").asText(null));
-                qq.setId(java.util.UUID.randomUUID().toString());
-                qlist.add(qq);
+
+        java.util.Map<String, Object> payload = new java.util.HashMap<>();
+        payload.put("model", "sonar");
+        java.util.List<java.util.Map<String, String>> messages = new java.util.ArrayList<>();
+        messages.add(Map.of("role", "system", "content", "You are a helpful assistant."));
+        messages.add(Map.of("role", "user", "content", prompt));
+        payload.put("messages", messages);
+
+        ObjectMapper mapper = new ObjectMapper();
+        RestTemplate rest = new RestTemplate();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("Authorization", "Bearer " + perplexityApiKey);
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        HttpEntity<java.util.Map<String, Object>> entity = new HttpEntity<>(payload, headers);
+        ResponseEntity<String> response = rest.postForEntity(perplexityApiUrl, entity, String.class);
+
+        String body = response.getBody();
+        JsonNode root = mapper.readTree(body);
+
+        JsonNode questionsNode;
+        if (root.has("choices") && root.get("choices").isArray() && root.get("choices").size() > 0) {
+            // Standard OpenAI-style response
+            String content = root.get("choices").get(0).path("message").path("content").asText();
+            if (content == null || content.trim().isEmpty()) {
+                throw new RuntimeException("API response content is empty. Response: " + body);
             }
-
-            quiz.setQuestions(qlist);
-
-            // Attach quiz to section and save
-            return addQuizToSection(courseId, sectionId, quiz);
-
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate quiz from AI: " + e.getMessage(), e);
+            JsonNode contentJson = mapper.readTree(content);
+            questionsNode = contentJson.path("questions");
+        } else if (root.has("questions")) {
+            // Direct questions in response
+            questionsNode = root.path("questions");
+        } else {
+            throw new RuntimeException("API response did not include a 'questions' array or valid content. Response: " + body);
         }
+
+        if (!questionsNode.isArray()) {
+            throw new RuntimeException("Parsed response did not include a 'questions' array. Response: " + body);
+        }
+
+        Quiz quiz = new Quiz();
+        quiz.setId(java.util.UUID.randomUUID().toString());
+        quiz.setTitle("Quiz: " + topic);
+        quiz.setDescription("Auto-generated quiz on: " + topic);
+        quiz.setPassingScore(70);
+        quiz.setIsPublished(true);
+        quiz.setGeneratedByAI(true);
+        quiz.setTimeLimitSeconds(timeLimitSeconds);
+
+        java.util.List<com.skill_forge.infy_intern.model.QuizQuestion> qlist = new java.util.ArrayList<>();
+        for (JsonNode qn : questionsNode) {
+            com.skill_forge.infy_intern.model.QuizQuestion qq = new com.skill_forge.infy_intern.model.QuizQuestion();
+            qq.setQuestion(qn.path("question").asText(""));
+            java.util.List<String> opts = new java.util.ArrayList<>();
+            if (qn.has("options") && qn.get("options").isArray()) {
+                for (JsonNode on : qn.get("options")) {
+                    opts.add(on.asText());
+                }
+            }
+            qq.setOptions(opts);
+            qq.setCorrectOptionIndex(qn.path("correctOptionIndex").asInt(0));
+            qq.setExplanation(qn.path("explanation").asText(null));
+            qq.setId(java.util.UUID.randomUUID().toString());
+            qlist.add(qq);
+        }
+
+        quiz.setQuestions(qlist);
+
+        // Attach quiz to section and save
+        return addQuizToSection(courseId, sectionId, quiz);
+
+    } catch (Exception e) {
+        throw new RuntimeException("Failed to generate quiz from AI: " + e.getMessage(), e);
+    }
     }
 
     // 🟢 Generate a mock quiz for testing when API is not configured
